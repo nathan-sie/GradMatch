@@ -351,8 +351,10 @@ def test_m2_real_page_empty_sample_budget_rerender_reset_and_english(tmp_path, m
     before_hash = hashlib.sha256(database.read_bytes()).hexdigest()
     app = AppTest.from_file(str(PROJECT_ROOT / "app.py"), default_timeout=20).run()
     assert not app.exception
-    app.button(key="m2_generate").click().run()
-    assert not app.exception and app.session_state["m2_last_response"]["status"] == "needs_input"
+    assert not any(button.key == "m2_generate" for button in app.button)
+    assert app.number_input(key="m2_input_gpa").value is None
+    assert app.number_input(key="m2_input_year").value is None
+    assert app.selectbox(key="m2_input_term").value is None
     app.button(key="m2_load_example").click().run()
     assert not app.exception
     app.button(key="m2_generate").click().run()
@@ -369,7 +371,7 @@ def test_m2_real_page_empty_sample_budget_rerender_reset_and_english(tmp_path, m
     app.run()
     assert not app.exception and len(app.session_state["m2_session"].messages) == message_count
     # Saving a goal change must preserve exact cents and the existing English score.
-    app.text_input(key="m2_input_budget").set_value("50000.25")
+    app.text_input(key="m2_input_budget").set_value("$50,000.25")
     app.selectbox(key="m2_input_goal").set_value("research")
     app.button(key="m2_save_profile").click().run()
     assert not app.exception
@@ -386,4 +388,37 @@ def test_m2_real_page_empty_sample_budget_rerender_reset_and_english(tmp_path, m
     assert app.session_state["m2_session"].session_id != old_id
     assert not app.session_state["m2_session"].messages
     assert app.session_state["m2_session"].profile.tuition_budget_usd is None
+
+    app.number_input(key="m2_input_gpa").set_value(3.8)
+    app.number_input(key="m2_input_year").set_value(2027)
+    app.text_input(key="m2_input_budget").set_value("70,00")
+    app.button(key="m2_save_profile").click().run()
+    assert any("both the intake year and term" in error.value for error in app.error)
+    assert app.session_state["m2_session"].profile.gpa is None
+
+    app.selectbox(key="m2_input_term").set_value("fall")
+    app.button(key="m2_save_profile").click().run()
+    assert any("nonnegative tuition budget" in error.value for error in app.error)
+    assert app.session_state["m2_session"].profile.tuition_budget_usd is None
+
+    app.text_input(key="m2_input_budget").set_value("70,000")
+    app.button(key="m2_save_profile").click().run()
+    assert not app.exception and not app.error
+    saved = app.session_state["m2_session"].profile
+    assert saved.gpa.value == Decimal("3.8")
+    assert saved.intake.key == "2027-fall" and saved.tuition_budget_usd == 70000
+
+    app.number_input(key="m2_input_gpa").set_value(0.0)
+    app.text_input(key="m2_input_budget").set_value("0")
+    app.button(key="m2_save_profile").click().run()
+    saved = app.session_state["m2_session"].profile
+    assert saved.gpa.value == 0 and saved.tuition_budget_usd == 0
+
+    app.number_input(key="m2_input_gpa").set_value(None)
+    app.number_input(key="m2_input_year").set_value(None)
+    app.selectbox(key="m2_input_term").set_value(None)
+    app.text_input(key="m2_input_budget").set_value("")
+    app.button(key="m2_save_profile").click().run()
+    saved = app.session_state["m2_session"].profile
+    assert saved.gpa is None and saved.intake is None and saved.tuition_budget_usd is None
     assert hashlib.sha256(database.read_bytes()).hexdigest() == before_hash

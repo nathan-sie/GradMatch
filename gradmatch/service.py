@@ -20,6 +20,7 @@ from gradmatch.storage import PROJECT_ROOT
 from gradmatch.validation import changes_from_previous, data_hash, validate_shortlist
 BROAD_ENGINE_VERSION = 7
 _DEFAULT_HISTORY = object()
+_USE_CATALOG_HISTORY = object()
 
 
 class GPACommandError(ValueError):
@@ -102,8 +103,8 @@ def prepare_input(session, *, changes, unknown_fields, message, provider, settin
 
 
 def answer_catalog_question(session, question, *, message, request_id, programs, sources,
-                            settings, as_of, strategy, broad_context):
-    from gradmatch.program_questions import UNVERIFIED_ANSWER, catalog_answer
+                            settings, as_of, strategy, broad_context, catalog_focus):
+    from gradmatch.program_questions import UNVERIFIED_ANSWER, catalog_answer, program_label
 
     if request_id in session.receipts:
         return session.receipts[request_id]
@@ -118,14 +119,16 @@ def answer_catalog_question(session, question, *, message, request_id, programs,
         answer, citations = UNVERIFIED_ANSWER, []
         if question is not None:
             topic, name = question
-            previous = next((item for item in reversed(session.messages)
-                             if item['role'] == 'assistant' and item.get('profile_version') == profile_version
-                             and 'catalog_program_id' in item), {})
+            if catalog_focus is _USE_CATALOG_HISTORY:
+                catalog_focus = next((item["catalog_program_id"] for item in reversed(session.messages)
+                                      if item["role"] == "assistant" and item.get("profile_version") == profile_version
+                                      and "catalog_program_id" in item), None)
             answer, program_id, citations = catalog_answer(
-                topic, name, programs, sources, session.profile, as_of, broad_context, previous.get('catalog_program_id'),
+                topic, name, programs, sources, session.profile, as_of, broad_context, catalog_focus,
             )
+        name = next((program_label(program) for program in programs if program.program_id == program_id), None)
         result = {
-            "status": "catalog_answer", "message": answer, "topic": topic, "program_id": program_id,
+            "status": "catalog_answer", "message": answer, "topic": topic, "program_id": program_id, "program_label": name,
             "citations": citations, "request_id": request_id, "run_id": run_id,
             "strategy": strategy, "data_mode": "snapshot", "profile_version": session.profile.profile_version,
             "usage": [], "model_calls": 0, "model_status": "catalog_lookup" if question is not None else "not_run",
@@ -148,7 +151,7 @@ def answer_catalog_question(session, question, *, message, request_id, programs,
 def start_task(session: Session, *, request_id: str, programs, sources, settings, as_of: date,
                changes=None, unknown_fields=None, message=None, provider=None,
                strategy=None, data_mode="snapshot", new_task=False, fetcher=None, recommendation_scope='reviewed',
-               history_preview=_DEFAULT_HISTORY):
+               history_preview=_DEFAULT_HISTORY, catalog_focus=_USE_CATALOG_HISTORY):
     if recommendation_scope not in {'reviewed', 'broad'}:
         raise ValueError('Unsupported recommendation scope.')
     broad_context = None
@@ -169,7 +172,7 @@ def start_task(session: Session, *, request_id: str, programs, sources, settings
         if question is not None or is_unhandled_question(message):
             return answer_catalog_question(session, question, message=message, request_id=request_id,
                 programs=programs, sources=sources, settings=settings, as_of=as_of,
-                strategy=strategy, broad_context=broad_context)
+                strategy=strategy, broad_context=broad_context, catalog_focus=catalog_focus)
     if not legacy:
         from gradmatch.agent import run_task
         return run_task(session, request_id=request_id, programs=programs, sources=sources, settings=settings,

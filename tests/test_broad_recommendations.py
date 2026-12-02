@@ -328,6 +328,12 @@ def test_actual_generate_uses_all_83_by_default_and_renders_unreviewed_recommend
     assert r['recommendation_scope']=='broad' and r['catalog_program_count']==83
     assert any(x['program_id'].startswith('community-') for x in r['preliminary_recommendations'])
     assert any('Recommendation pool: 83 programs' in c.value for c in app.caption)
+    shortlist = next(tab for tab in app.tabs if tab.label == "Shortlist")
+    card_text = [item.value for item in shortlist.markdown]
+    for label in ("**Full-program tuition**", "**Next listed round**", "**Confirm first**"):
+        assert sum(text.startswith(label) for text in card_text) == len(r["preliminary_recommendations"])
+    assert any(text.startswith("**Full-program tuition**") and "Within budget" in text for text in card_text)
+    assert len([item for item in shortlist.expander if item.label == "Details and sources"]) == len(r["preliminary_recommendations"])
     assert not app.session_state['m2_session'].usage
     app.selectbox(key='m63_pool').set_value('Reviewed official records only').run()
     app.button(key='m2_generate').click().run()
@@ -438,19 +444,39 @@ def test_cloud_profile_uses_bundled_dp_and_assigns_every_recommendation_a_tier(t
     assert all(item["planning_tier"]["history"]["gpa_band"] == "3.75 through 4"
                for item in suggestions if item["planning_tier"]["history"])
     assert any("Matched historical reports" in line.value for line in app.markdown)
-    assert any("| Program | Tier | OpenCS |" in line.value for line in app.markdown)
+    assert any(line.value.startswith("**Next listed round**") and "Official" in line.value
+               for line in app.markdown)
     assert any("[OpenCS DataPoints](https://opencs.app/datapoints/)" in line.value for line in app.caption)
     assert any("[OpenCS category S](https://opencs.app/grade/)" in line.value for line in app.caption)
-    assert {"Basics", "Degree and tests", "Preparation", "Shortlist", "Budget and changes", "Checks and sources"} <= {
-        tab.label for tab in app.tabs
-    }
-    assert not session.usage
+    labels = {tab.label for tab in app.tabs}
+    assert {"Study preferences", "Degree and tests", "Preparation", "Shortlist", "Budget and changes", "Checks and sources"} <= labels
+    assert {"Optional details", "Advanced settings"} <= {entry.label for entry in app.expander}
+    assert "Execution trace" not in labels
+    app.checkbox(key="m2_show_trace").check().run()
+    assert "Execution trace" in {tab.label for tab in app.tabs}
+    app.checkbox(key="m2_show_trace").uncheck().run()
+
+    messages_before = list(session.messages)
+    app.button(key="m2_ask_cmu-msaii-pittsburgh").click().run()
+    assert not app.exception and session.messages == messages_before and not session.usage
+    assert any("**Discussing** Carnegie Mellon University" in item.value for item in app.markdown)
+    app.chat_input(key="m2_chat").set_value("What about the deadline?").run()
+    assert session.messages[-1]["catalog_program_id"] == "cmu-msaii-pittsburgh"
+    assert session.current_result is result and not session.usage
+    app.button(key="m2_clear_program_focus").click().run()
+    app.chat_input(key="m2_chat").set_value("Does it need GRE?").run()
+    assert session.messages[-1]["catalog_program_id"] is None
+    assert "Enter the program name" in session.messages[-1]["content"]
 
     app.chat_input(key="m2_chat").set_value("Change my tuition budget to 50000.").run()
     assert not app.exception
     rows = session.current_result["preliminary_recommendations"]
     assert all(item["program_id"] not in {"nyu-mscs-tandon-brooklyn", "usc-mscs-general-los-angeles"} for item in rows)
     assert all(item["planning_tier"]["label"] in admission_history.PLANNING_TIERS for item in rows)
+    assert any(line.value.startswith("**Full-program tuition**") and "Budget fit unverified" in line.value
+               for line in app.markdown)
+    assert any(line.value == "**Confirm first** Confirm the full-program tuition with the university."
+               for line in app.markdown)
 
     shortlist = session.current_result
     app.chat_input(key="m2_chat").set_value("what's the tuition of University of Washington — MSECE, Seattle").run()
