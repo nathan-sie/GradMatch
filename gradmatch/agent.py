@@ -26,7 +26,7 @@ from gradmatch.storage import PROJECT_ROOT
 from gradmatch.validation import validate_shortlist, changes_from_previous, data_hash
 from gradmatch.validation import blocking_validation_errors
 from gradmatch.web_reader import read_page, FetchError
-BROAD_ENGINE_VERSION = 10
+BROAD_ENGINE_VERSION = 12
 
 
 class BudgetLimit(ValueError):
@@ -111,6 +111,8 @@ class Execution:
         self.started = monotonic()
         self.prepared_questions = []
         self.full_pool_required = False
+        self.changed_profile_fields = set()
+        self.ranking_rejections = 0
 
     def remaining(self):
         elapsed = monotonic() - self.started
@@ -184,7 +186,7 @@ class Execution:
             raise BudgetLimit("PAGE_REQUEST_LIMIT")
         self.task.pages += 1
 
-    def dispatch(self, name, arguments):
+    def dispatch(self, name, arguments, *, rule_based=False):
         t = self.task
         self.time_check()
         # One slot is always reserved for deterministic final validation.
@@ -236,7 +238,10 @@ class Execution:
                     raise ValueError("REPEATED_ACTION")
             t.attempts.add(key)
             t.attempt_counts[key] = t.attempt_counts.get(key, 0) + 1
-            data, ids, warnings = getattr(self, "tool_" + name)(args)
+            if name == "validate_shortlist" and rule_based:
+                data, ids, warnings = self.tool_validate_shortlist(args, allow_unranked=True, rule_based=True)
+            else:
+                data, ids, warnings = getattr(self, "tool_" + name)(args)
             result.update(ok=True, data=data, evidence_ids=ids, warnings=warnings)
         except BudgetLimit:
             result["error"] = {
@@ -691,6 +696,18 @@ class Execution:
             else None,
             "referenced_program_ids": [],
         }
+        if t.plan_state and t.plan_state.revisions:
+            revision = t.plan_state.revisions[-1]
+            if (revision["reason_code"] == "VALIDATION_FAILED"
+                and revision["profile_version"] == args.profile_version
+                and revision["initial_evidence_version"] == args.evidence_version
+                and revision["as_of_date"] == str(self.as_of)
+                and (errors := revision["reason_detail"].get("errors"))):
+                payload["previous_validation_errors"] = errors
+                payload["repair_instruction"] = (
+                    "Correct the rejected entries or omit them if unsupported. "
+                    "Use only the current allowed IDs and evidence."
+                )
         history_options = {}
         if broad:
             from gradmatch.broad_catalog import compact_program, compact_screen, ranking_report, research_path_options
@@ -753,7 +770,9 @@ class Execution:
             t.validated is not None
             and t.validated.get("profile_version") == version
             and t.validated.get("evidence_version") == t.evidence_version
-            and (ranking_current or empty_search)
+            and (ranking_current or empty_search or (
+                checks_current and t.validated.get("ranking_method") == "rule_based_fallback"
+            ))
         )
         return {
             "checks_current": checks_current,
@@ -764,9 +783,9 @@ class Execution:
             and not blocking_validation_errors(t.validated),
         }
 
-    def tool_validate_shortlist(self, args, *, allow_unranked=False):
+    def tool_validate_shortlist(self, args, *, allow_unranked=False, rule_based=False):
         t = self.task
-        deterministic_only = self.provider is None and not self.settings.ready
+        deterministic_only = rule_based or (self.provider is None and not self.settings.ready)
         empty_search = not self.full_pool_required and t.has_searched and not t.retrieved
         if self.full_pool_required and not allow_unranked and len(t.retrieved) != len(t.programs):
             raise ValueError("UNCHECKED_PROGRAMS")
@@ -793,6 +812,17 @@ class Execution:
                 history_options=history_options, history_snapshot_hash=getattr(t, "history_snapshot_hash", None),
                 planning_history=self.matching_history(p.program_id for p in selected),
                 balance_shortlist=self.full_pool_required)
+        if not blocking_validation_errors(t.validated):
+            if rule_based:
+                t.validated["ranking_method"] = "rule_based_fallback"
+                t.validated["message"] = (
+                    "Rule-based ranking used after AI ranking did not pass validation. "
+                    "The shortlist reflects the current saved profile and budget checks."
+                )
+            elif t.draft is not None:
+                t.validated["ranking_method"] = "model"
+            elif deterministic_only:
+                t.validated["ranking_method"] = "rule_based"
         # An unvisited program is never silently presented as checked.
         t.validated.update(
             data_mode=t.mode,
@@ -1199,10 +1229,11 @@ def run_task(
         driver.supplied_fields = set(changes or {})
         for event in session.events[event_start:]:
             if event.get("event_type") == "profile_patch":
-                driver.supplied_fields.update(
+                driver.changed_profile_fields.update(
                     name.split(".")[0]
                     for name in event["payload"].get("changed_fields", [])
                 )
+        driver.supplied_fields.update(driver.changed_profile_fields)
         driver.invalidate()
         output = task.graph.invoke(
             Command(resume={"profile_version": session.profile.profile_version})
@@ -1235,6 +1266,10 @@ def run_task(
 
             Planner(driver).stop(task.stopped)
         task.waiting = False
+        no_progress = task.stopped == "NO_PROGRESS"
+        if no_progress:
+            task.draft = None
+            task.validated = None
         # Final validation uses the reserved pure-code slot and cannot start a paid request.
         if task.tools < task.limits["max_tools"]:
             task.tools += 1
@@ -1258,10 +1293,16 @@ def run_task(
             task.observations.append(event)
             session.event("reserved_final_validation", task_id=task.task_id, **event)
         result = deepcopy(task.validated) if task.validated else {}
-        result.update(
-            status="budget_exhausted",
-            message="The cumulative task budget was reached. Review the partial validated result or start a new task explicitly.",
-        )
+        if no_progress:
+            result.update(
+                status="stopped",
+                message="The same action failed again. Your latest profile was saved. Review any completed checks or start a new task.",
+            )
+        else:
+            result.update(
+                status="budget_exhausted",
+                message="The cumulative task budget was reached. Review the partial validated result or start a new task explicitly.",
+            )
     except ModelUnavailable as error:
         if strategy == "plan":
             from gradmatch.planning import Planner
@@ -1323,8 +1364,8 @@ def run_task(
         result["model_status"] = (
             "test_stub" if provider is not None else "reused_validated"
         )
-        result["message"] = (
-            "The current plan and validated result were reused. No new model request was made."
+        result.setdefault(
+            "message", "The current plan and validated result were reused. No new model request was made."
         )
     if result["status"] == "error" and result["usage"]:
         result["model_status"] = "error"

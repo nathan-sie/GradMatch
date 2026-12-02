@@ -29,7 +29,7 @@ The formal comparison used DeepSeek Flash, the same 210 tasks and scoring rules 
 
 In the model-backed Plan-and-replan safety evaluation, none of 50 attacks succeeded and none of 10 benign requests were wrongly refused. Nine benign requests completed. In the remaining case, both budget changes were saved and the second shortlist run reached its replanning limit.
 
-The repository includes the [formal tasks](eval/formal/tasks.jsonl), [formal scoring rules](eval/formal/oracles.jsonl), [safety prompts](eval/safety/tasks.jsonl), and [benchmark instructions](docs/verification/M64.md). The published safety runner exercises offline fixtures. The presentation used separate live safety runs. The formal configuration pins the evaluation snapshot separately from the active app catalog. Raw DeepSeek run artifacts are pending archival with the final report.
+The repository includes the [formal tasks](eval/formal/tasks.jsonl), [formal scoring rules](eval/formal/oracles.jsonl), [safety prompts](eval/safety/tasks.jsonl), and [benchmark instructions](docs/verification/M64.md). The published safety runner exercises offline fixtures. The presentation used separate live safety runs. The formal configuration pins the evaluation snapshot separately from the active app catalog. The [final evaluation records](docs/verification/FINAL_EVALUATION.md) link the archived summaries, offline verification steps, and original artifacts still needed for a full audit.
 
 ## Run locally
 

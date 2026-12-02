@@ -12,7 +12,7 @@ from gradmatch.constraints import evidence_ids
 from gradmatch.schemas import Record
 from gradmatch.session import LEAF_FIELDS, ROOT_FIELDS
 from gradmatch.validation import blocking_validation_errors
-BROAD_ENGINE_VERSION = 3
+BROAD_ENGINE_VERSION = 5
 
 Criterion = Literal[
     "candidates_available",
@@ -175,6 +175,17 @@ class Planner:
             self.state.replans += 1
         revision_no = self.state.replans
         context = self.e.decision_context()
+        reuse_checks = (
+            reason == "VALIDATION_FAILED"
+            and context["current_state"]["checks_current"]
+            and context["current_state"]["validation_current"]
+            and self.t.validated.get("as_of_date") == str(self.e.as_of)
+        )
+        if reuse_checks:
+            context["repair_guidance"] = (
+                "The candidate scope and checks are already current. Keep the required check step "
+                "and repair the ranking using the validation findings. Search again only to change the scope."
+            )
         context.update(
             trigger={"reason_code": reason, "detail": detail},
             plan_history=[
@@ -209,6 +220,8 @@ class Planner:
             "status": "running",
             "steps": [s.model_dump(mode="json") for s in draft.steps],
         }
+        if reuse_checks:
+            record["reuse_current_checks"] = True
         for step in record["steps"]:
             step["result_refs"] = []
         invalid = None
@@ -231,9 +244,9 @@ class Planner:
         if invalid:
             self.trigger("PLAN_INVALID", error_code=invalid)
             return
-        # A new plan never inherits an old ranking or current-check assertion.
-        self.t.reports = {}
-        self.t.checked_version = None
+        if not reuse_checks:
+            self.t.reports = {}
+            self.t.checked_version = None
         self.t.draft = None
         self.t.validated = None
 
@@ -286,6 +299,39 @@ class Planner:
             }
         return {}
 
+    def reusable_step_refs(self, step):
+        if not self.revision.get("reuse_current_checks"):
+            return []
+        tool = step["tool"]
+        if tool not in {"search_programs", "check_constraints"}:
+            return []
+        if not self.e.current_state()["checks_current"]:
+            return []
+        # Live checks with explicit targets also verify that requested sources are available.
+        if tool == "check_constraints" and self.t.mode == "live" and step["target_fields"]:
+            return []
+        args = self.arguments(step)
+        full_pool = self.e.full_pool_required
+        scope = {p.program_id for p in self.t.programs} if full_pool else set(args["program_ids"])
+        for index in reversed(range(len(self.t.observations))):
+            observation = self.t.observations[index]
+            result = observation["result"]
+            if not result["ok"] or (
+                observation["profile_version"], observation["evidence_version"]
+            ) != self.t.checked_version:
+                continue
+            if tool == "search_programs" and not full_pool:
+                if observation["tool"] == tool and observation["arguments"] == args:
+                    retrieved = {p["program_id"] for p in result["data"]["programs"]}
+                    if retrieved and retrieved <= set(self.t.retrieved):
+                        return [index]
+            elif (observation["tool"] == "check_constraints" and scope
+                  and scope <= self.t.reports.keys() and scope <= set(self.t.retrieved)):
+                checked = {report["program_id"] for report in result["data"]["reports"]}
+                if scope <= checked:
+                    return [index]
+        return []
+
     def choose(self):
         self.e.time_check()
         active = self.active()
@@ -329,6 +375,10 @@ class Planner:
             self.make_revision(trigger["reason_code"], trigger["detail"])
         if self.state.pending_trigger:
             return {"route": "step"}
+        if (self.revision.get("completion_method") == "rule_based_fallback"
+            and self.e.current_state()["finish_allowed"]):
+            self.t.stopped = "finished"
+            return {"route": "end"}
         for step in self.revision["steps"]:
             if step["status"] == "done":
                 continue
@@ -345,6 +395,10 @@ class Planner:
             if not set(step["depends_on"]) <= done:
                 self.trigger("PLAN_INVALID", error_code="DEPENDENCY_NOT_DONE")
                 return {"route": "step"}
+            if refs := self.reusable_step_refs(step):
+                step["reused"] = True
+                self.complete(step, refs)
+                continue
             if (
                 step["tool"] == "validate_shortlist"
                 and self.e.current_state()["validation_current"]
@@ -472,6 +526,8 @@ class Planner:
         ):
             failure = "VALIDATION_FAILED"
             detail = {"errors": blocking_validation_errors(validation["data"])}
+            if not validation["ok"]:
+                detail["error_code"] = validation["error"]["code"]
         criterion = {
             "check_constraints": "checks_current",
             "rank_programs": "ranking_current",
@@ -483,11 +539,74 @@ class Planner:
         self.revision["evidence_version"] = self.t.evidence_version
         if failure:
             step.update(status="failed", error_code=failure)
+            if failure == "VALIDATION_FAILED":
+                self.e.ranking_rejections += 1
+                step["validation_attempt"] = self.e.ranking_rejections
+                step["validation_errors"] = deepcopy(detail["errors"])
+                self.event("ranking_validation_failed", revision=self.revision["revision"],
+                           attempt=self.e.ranking_rejections, step_id=step["step_id"], **detail)
+                if self.finish_budget_update_with_rules():
+                    return
             self.trigger(failure, step_id=step["step_id"], **detail)
+            self.stop_if_stalled(step, failure, detail)
         else:
             self.complete(
                 step, [len(self.t.observations) - 1 - (1 if validation else 0)]
             )
+
+    def finish_budget_update_with_rules(self):
+        state = self.e.current_state()
+        if (self.e.changed_profile_fields != {"tuition_budget_usd"} or not self.e.full_pool_required
+            or not state["checks_current"] or not state["validation_current"]
+            or len(self.t.retrieved) != len(self.t.programs)
+            or self.t.validated.get("as_of_date") != str(self.e.as_of)):
+            return False
+        repair_available = (
+            self.state.replans < self.t.limits.get("max_replans", 3)
+            and self.t.models + 2 <= self.t.limits["max_models"]
+            and self.t.tools + 2 <= self.t.limits["max_tools"]
+        )
+        if self.e.ranking_rejections < 2 and repair_available:
+            return False
+
+        self.t.draft = None
+        result = self.e.dispatch("validate_shortlist", {}, rule_based=True)
+        if not result["ok"] or not self.e.current_state()["finish_allowed"]:
+            return False
+        validation = self.revision["steps"][-1]
+        self.complete(validation, [len(self.t.observations) - 1])
+        self.revision.update(status="completed", completion_method="rule_based_fallback")
+        self.state.pending_trigger = None
+        self.t.stopped = "finished"
+        self.event("ranking_fallback_used", revision=self.revision["revision"],
+                   rejected_attempts=self.e.ranking_rejections, profile_version=self.session.profile.profile_version)
+        return True
+
+    def stop_if_stalled(self, step, failure, detail):
+        from gradmatch.agent import BudgetLimit, canonical
+
+        action = self.arguments(step)
+        if "program_ids" in action:
+            action["program_ids"] = sorted(action["program_ids"])
+        if "target_fields" in action:
+            action["target_fields"] = sorted(action["target_fields"])
+        scope = canonical([step["tool"], action, self.session.profile.profile_version,
+                           self.t.evidence_version, str(self.e.as_of)])
+        findings = dict(detail)
+        if "errors" in findings:
+            findings["errors"] = sorted({canonical(entry) for entry in findings["errors"]})
+        signature = canonical([failure, findings])
+        step["failure_scope"] = scope
+        step["failure_signature"] = signature
+        if len(self.state.revisions) < 2:
+            return
+        previous = self.state.revisions[-2]["steps"]
+        if any(prior.get("failure_scope") == scope and (
+            prior.get("failure_signature") == signature or detail.get("error_code") == "REPEATED_ACTION"
+        ) for prior in previous):
+            self.event("plan_no_progress", step_id=step["step_id"], tool=step["tool"],
+                       failure=failure, findings=detail)
+            raise BudgetLimit("NO_PROGRESS")
 
     def stop(self, reason):
         if self.revision:

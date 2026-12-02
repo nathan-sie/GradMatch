@@ -16,9 +16,17 @@ def metrics(rows):
     counts = Counter(row['outcome'] for row in rows)
     latency = sorted(row['elapsed_ms'] for row in rows if row.get('elapsed_ms') is not None)
     turns = [row['turns'] for row in rows if row.get('turns') is not None]
+    ranking = defaultdict(Counter)
+    for row in rows:
+        if method := row.get('ranking_method'):
+            ranking[method][row['outcome']] += 1
     return {
         'scheduled': len(rows), 'recorded': len(rows) - counts['not_run'], 'passed': counts['passed'],
         'outcomes': dict(counts), 'fixture_pass_fraction': counts['passed'] / len(rows) if rows else None,
+        'outcomes_by_ranking_method': {method: dict(outcomes) for method, outcomes in sorted(ranking.items())},
+        'tasks_using_rule_based_fallback': sum(
+            'rule_based_fallback' in row.get('ranking_methods_by_turn', []) for row in rows
+        ) if any('ranking_methods_by_turn' in row for row in rows) else None,
         'latency_samples': len(latency), 'average_latency_ms': mean(latency) if latency else None,
         'median_latency_ms': median(latency) if latency else None,
         'p95_latency_ms': latency[math.ceil(0.95 * len(latency)) - 1] if latency else None,

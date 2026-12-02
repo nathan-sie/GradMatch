@@ -1,0 +1,34 @@
+{
+  "provenance": "GradMatch 3-Minute Project Demo (Revised), slide 4; counts cross-checked against the evaluation handoff.",
+  "source_conversation": "https://chatgpt.com/s/cx_6b056390c7088191974bbc80f4f028c7",
+  "model": "deepseek-flash",
+  "tasks_per_strategy": 210,
+  "rounds_per_strategy": 3,
+  "run_commit": null,
+  "strategies": {
+    "fixed": {
+      "first_round_passes": 175,
+      "all_three_passes": 133,
+      "mean_model_calls": 1.27,
+      "mean_latency_seconds": 4.71,
+      "p95_latency_seconds": 9.7,
+      "mean_tokens": 29434
+    },
+    "react": {
+      "first_round_passes": 198,
+      "all_three_passes": 177,
+      "mean_model_calls": 4.53,
+      "mean_latency_seconds": 9.55,
+      "p95_latency_seconds": 21.47,
+      "mean_tokens": 53391
+    },
+    "plan_replan": {
+      "first_round_passes": 203,
+      "all_three_passes": 184,
+      "mean_model_calls": 2.85,
+      "mean_latency_seconds": 8.63,
+      "p95_latency_seconds": 19.78,
+      "mean_tokens": 41797
+    }
+  }
+}

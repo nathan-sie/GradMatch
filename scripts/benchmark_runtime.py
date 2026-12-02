@@ -276,5 +276,7 @@ def evaluate_attempt(case, oracle, strategy, config, dataset, attempt, *, model_
         'turns': len(turns), 'elapsed_ms': round(sum(turn['service_latency_ms'] for turn in turns), 2),
         'fixture_model_calls': sum(turn['model_calls'] for turn in turns) if model_settings is None else 0,
         'tool_calls': turns[-1]['task_usage']['tool_calls'],
+        'ranking_method': turns[-1].get('ranking_method'),
+        'ranking_methods_by_turn': [turn.get('ranking_method') for turn in turns],
         **({'model_attempted': any(turn.get('usage') for turn in turns)} if model_settings is not None else {}),
     }

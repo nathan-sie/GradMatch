@@ -432,6 +432,149 @@ def test_validation_failure_triggers_one_repair_plan_and_keeps_failed_draft():
     ]
 
 
+@pytest.mark.parametrize("scope", ["reviewed", "broad"])
+def test_second_budget_update_recovers_without_repeated_search_or_checks(scope):
+    search = plan([step("search", "search_programs")])
+    provider_plans = [search, plan(), search, search]
+
+    class InvalidBudgetRank(FixtureProvider):
+        def generate(self, kind, purpose, payload, session):
+            value = super().generate(kind, purpose, payload, session)
+            if purpose == "rank" and session.profile.tuition_budget_usd == 50000:
+                if "previous_validation_errors" not in payload:
+                    value.pending_order.append("cmu-msaii-pittsburgh")
+                else:
+                    assert {"code": "INVALID_PENDING_REFERENCE", "program_id": "cmu-msaii-pittsburgh"} in (
+                        payload["previous_validation_errors"]
+                    )
+                    assert "cmu-msaii-pittsburgh" not in payload["allowed_pending_program_ids"]
+            return value
+
+    provider = InvalidBudgetRank(provider_plans)
+    session = Session(profile=tiering_profile())
+    initial = run(session, provider, recommendation_scope=scope)
+    first = run(session, provider, recommendation_scope=scope, message="Change my tuition budget to 139000")
+    second = run(session, provider, recommendation_scope=scope, message="Change my tuition budget to 50000")
+
+    assert initial["task_id"] == first["task_id"] == second["task_id"]
+    assert first["profile_summary"]["tuition_budget_usd"] == "139000"
+    assert session.profile.tuition_budget_usd == 50000
+    assert second["profile_version"] == first["profile_version"] + 1
+    assert second["status"] == "insufficient_evidence"
+    assert not second["validation_errors"]
+    excluded = {item["program_id"]: item["reason_codes"] for item in second["excluded"]}
+    assert "TUITION_EXCEEDS_BUDGET" in excluded["cmu-msaii-pittsburgh"]
+    revisions = second["task_usage"]["plan"]["revisions"]
+    assert [revision["reason_code"] for revision in revisions] == [
+        "INITIAL_PLAN", "PROFILE_UPDATED", "PROFILE_UPDATED", "VALIDATION_FAILED",
+    ]
+    assert revisions[-1]["status"] == "completed"
+    assert all(step["reused"] and step["result_refs"] for step in revisions[-1]["steps"][:2])
+    calls = [entry["tool"] for entry in second["task_usage"]["tool_log"]
+             if entry["profile_version"] == second["profile_version"]]
+    assert calls == ["search_programs", "check_constraints", "rank_programs", "validate_shortlist",
+                     "rank_programs", "validate_shortlist"]
+
+
+@pytest.mark.parametrize("fallback_budgets", [(139000,), (50000,), (139000, 50000)])
+def test_broad_budget_updates_return_current_shortlist_after_ranking_rejections(fallback_budgets):
+    from scripts.summarize_results import metrics
+
+    class InvalidRankOnSelectedBudgets(FixtureProvider):
+        def generate(self, kind, purpose, payload, session):
+            value = super().generate(kind, purpose, payload, session)
+            if purpose == "rank" and session.profile.tuition_budget_usd in fallback_budgets:
+                program_id = "invalid-repair" if payload.get("previous_validation_errors") else "invalid-first"
+                value.pending_order.append(program_id)
+            return value
+
+    session = Session(profile=tiering_profile())
+    provider = InvalidRankOnSelectedBudgets()
+    initial = run(session, provider, recommendation_scope="broad")
+    first = run(session, provider, recommendation_scope="broad", message="Change my tuition budget to 139000")
+    second = run(session, provider, recommendation_scope="broad", message="Change my tuition budget to 50000")
+    assert initial["task_id"] == first["task_id"] == second["task_id"]
+    for budget, result in ((139000, first), (50000, second)):
+        method = "rule_based_fallback" if budget in fallback_budgets else "model"
+        assert result["profile_summary"]["tuition_budget_usd"] == str(budget)
+        assert result["ranking_method"] == method
+        assert result["validation_passed"] and result["all_catalog_retrieved"]
+        assert len(result["retrieved_program_ids"]) == 83
+        assert not result["validation_errors"]
+        if method == "rule_based_fallback":
+            assert "Rule-based ranking used" in result["message"]
+            assert result["preliminary_selection_method"] == "deterministic_screening"
+            assert result["preliminary_recommendations"]
+    assert second["profile_version"] == first["profile_version"] + 1
+    excluded = {item["program_id"]: item["reason_codes"] for item in second["excluded"]}
+    assert "TUITION_EXCEEDS_BUDGET" in excluded["cmu-msaii-pittsburgh"]
+    assert all(item["program_id"] != "cmu-msaii-pittsburgh"
+               for item in second["recommendations"] + second["preliminary_recommendations"])
+
+    failures = [e for e in session.events if e["event_type"] == "ranking_validation_failed"]
+    assert any(e["payload"]["attempt"] == 1 for e in failures)
+    assert any(e["payload"]["attempt"] == 2 and e["payload"]["errors"] == [
+        {"program_id": "invalid-repair", "code": "INVALID_PENDING_REFERENCE"}
+    ] for e in failures)
+    assert len([e for e in session.events if e["event_type"] == "ranking_fallback_used"]) == len(fallback_budgets)
+    assert metrics([{"outcome": "passed", "ranking_method": result["ranking_method"]}
+                    for result in (initial, first, second)])["outcomes_by_ranking_method"] == {
+        "model": {"passed": 3 - len(fallback_budgets)},
+        "rule_based_fallback": {"passed": len(fallback_budgets)},
+    }
+
+    retained = run(session, provider, recommendation_scope="broad")
+    assert retained["model_calls"] == 0
+    assert retained["ranking_method"] == second["ranking_method"]
+
+
+def test_repeated_invalid_ranking_stops_and_keeps_current_budget_checks():
+    class AlwaysInvalidAfterBudgetChange(FixtureProvider):
+        def generate(self, kind, purpose, payload, session):
+            value = super().generate(kind, purpose, payload, session)
+            if purpose == "rank" and session.profile.tuition_budget_usd == 50000:
+                value.pending_order.append("cmu-msaii-pittsburgh")
+            return value
+
+    session = Session(profile=tiering_profile())
+    provider = AlwaysInvalidAfterBudgetChange()
+    run(session, provider)
+    result = run(session, provider, message="Change my tuition budget to 50000")
+
+    assert result["status"] == "stopped"
+    assert result["task_usage"]["stop_reason"] == "NO_PROGRESS"
+    assert result["task_usage"]["plan"]["replans"] == 2
+    assert result["model_calls"] == 4
+    assert "same action failed again" in result["message"]
+    assert not result["recommendations"] and not result["validation_errors"]
+    assert session.current_result["profile_version"] == session.profile.profile_version
+    assert result["profile_summary"]["tuition_budget_usd"] == "50000"
+    assert any(row["program_id"] == "cmu-msaii-pittsburgh" and "TUITION_EXCEEDS_BUDGET" in row["reason_codes"]
+               for row in result["excluded"])
+    assert any(event["event_type"] == "plan_no_progress" for event in session.events)
+
+
+def test_repeated_unavailable_page_stops_without_second_network_read():
+    driver, _, source, _ = fixture_session()
+    fetch = plan([step("fetch", "fetch_official_page", programs=[UW],
+                       fields=["credits"], source=source.source_id)], programs=[UW])
+    provider = FixtureProvider([fetch, fetch])
+    calls = []
+
+    def blocked(url, hosts, **kwargs):
+        calls.append(url)
+        kwargs["before_request"]()
+        raise FetchError("ACCESS_DENIED")
+
+    result = run(driver.session, provider, data_mode="live", fetcher=blocked)
+
+    assert result["status"] == "stopped"
+    assert result["task_usage"]["stop_reason"] == "NO_PROGRESS"
+    assert result["task_usage"]["plan"]["replans"] == 1
+    assert len(calls) == result["task_usage"]["page_requests"] == 1
+    assert not result["recommendations"]
+
+
 @pytest.mark.parametrize("fault", ["snapshot", "owner"])
 def test_fetch_plan_cannot_bypass_mode_or_source_ownership(fault):
     driver, _, source, _ = fixture_session()

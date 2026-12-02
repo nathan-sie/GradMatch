@@ -161,6 +161,9 @@ def render_m2(database, *, directory=None):
             else:
                 st.warning(latest["message"])
             st.caption(f"Saved profile v{session.profile.profile_version} · Tuition budget {format_usd(session.profile.tuition_budget_usd)}")
+            if latest.get("retrieved_program_ids"):
+                count = len(latest["retrieved_program_ids"])
+                st.caption(f"Checked {count} programs for this saved profile. See Checks and sources for findings.")
             usage = latest["task_usage"]
             plan = usage.get("plan") or {}
             revisions = plan.get("revisions", [])
@@ -268,6 +271,16 @@ def render_execution_trace(session, settings, latest, result):
                 st.caption(f"Revision {revision['revision']} · {revision['reason_code']} · {revision['status']}")
                 show_table([{"Step": step["step_id"], "Action": step["tool"], "Status": step["status"]}
                             for step in revision["steps"]])
+            validation_failures = [
+                {"Revision": revision["revision"], "Attempt": step.get("validation_attempt"),
+                 "Program ID": finding.get("program_id", "—"),
+                 "Validation error": finding.get("code") or ", ".join(finding.get("codes", []))}
+                for revision in plan["revisions"] for step in revision["steps"]
+                for finding in step.get("validation_errors", [])
+            ]
+            if validation_failures:
+                with st.expander("Ranking validation failures"):
+                    show_table(validation_failures)
             with st.expander("Full plan history JSON", expanded=False):
                 st.json(plan)
         tool_log = (latest or {}).get("task_usage", {}).get("tool_log") or getattr(task, "tool_log", None) or []
@@ -550,13 +563,15 @@ def render_result(result, programs, sources, *, history=None, previous=None, ear
         for item in result.get(field, []):
             identity=item.get('identity',{})
             names.setdefault(item['program_id'], identity.get('university','') + ' — ' + identity.get('program_name',item['program_id']))
-    if result["status"] == "budget_exhausted":
+    if result["status"] in {"budget_exhausted", "stopped"}:
         st.subheader("Partial assessment")
     elif earlier_run:
         st.subheader("Last completed assessment for this profile")
     else:
         st.subheader("Your recommendations")
-    if result["model_status"] == "not_configured" and result.get("message"):
+    if result.get("ranking_method") == "rule_based_fallback":
+        st.info(result["message"])
+    elif result["model_status"] == "not_configured" and result.get("message"):
         st.caption("Results use rule-based screening.")
     if result["status"] == "infeasible":
         st.warning("Every program in this catalog has a verified hard failure under your current conditions. This conclusion applies only to this catalog.")
