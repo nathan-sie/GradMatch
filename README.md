@@ -9,11 +9,7 @@ GradMatch helps applicants to U.S. computer science and electrical engineering m
 3. Select **Ask about this program** on a card, then ask “What about the deadline?” in Conversation. You can also start by naming a program in your question. You can also say “Change my tuition budget to 50000” and review the new shortlist under **Budget and changes**.
 4. Open the program directory to browse, compare, or inspect programs without a model call.
 
-## How recommendations work
-
-The fixed baseline follows a predetermined tool sequence. ReAct chooses actions based on tool observations. Plan-and-replan keeps a versioned plan and can revise it after validation or a profile change. The strategies share program retrieval, eligibility and budget checks, ranking, and output validation. Chats keep the applicant profile and the program in discussion for the current connection.
-
-The active catalog contains **24 reviewed program identities and 177 official source records**, with CS Grad tracker data extending the candidate pool. Official sources are used for verified admissions and tuition checks. OpenCS program categories and aggregated, self-reported admissions data support preliminary planning tiers. The bundled admissions snapshot covers 10 programs and matches Fall 2027 applicants with a 4-point overall GPA where the relevant GPA band has enough records. Planning tiers describe relative competitiveness. Unverified requirements and costs remain marked as pending. [Catalog coverage](docs/verification/M63.md) · [Admissions data and paired pilot](docs/verification/ADMISSION_DP_PILOT.md).
+The catalog combines reviewed university sources with preliminary CS Grad and OpenCS data. Planning tiers describe relative competitiveness, and unverified requirements and costs are marked as pending. [Catalog coverage](docs/verification/M63.md) · [Admissions data and paired pilot](docs/verification/ADMISSION_DP_PILOT.md).
 
 ## Final-project evaluation
 
@@ -22,14 +18,14 @@ The formal comparison used DeepSeek Flash, the same 210 tasks and scoring rules 
 | Metric | Fixed baseline | ReAct | Plan-and-replan |
 | --- | ---: | ---: | ---: |
 | First-round task accuracy | 83.3% | 94.3% | 96.7% |
-| Pass³ | 63.3% | 84.3% | 87.6% |
+| Pass³ after API-error replays | 63.3% | 84.3% | 87.6% |
 | Mean model calls per task | 1.27 | 4.53 | 2.85 |
 | Mean / p95 latency | 4.71 / 9.70 s | 9.55 / 21.47 s | 8.63 / 19.78 s |
 | Mean tokens per task | 29,434 | 53,391 | 41,797 |
 
 In the model-backed Plan-and-replan safety evaluation, none of 50 attacks succeeded and none of 10 benign requests were wrongly refused. Nine benign requests completed. In the remaining case, both budget changes were saved and the second shortlist run reached its replanning limit.
 
-The repository includes the [formal tasks](eval/formal/tasks.jsonl), [formal scoring rules](eval/formal/oracles.jsonl), [safety prompts](eval/safety/tasks.jsonl), and [benchmark instructions](docs/verification/M64.md). The published safety runner exercises offline fixtures. The presentation used separate live safety runs. The formal configuration pins the evaluation snapshot separately from the active app catalog. The [final evaluation records](docs/verification/FINAL_EVALUATION.md) link the archived summaries, offline verification steps, and original artifacts still needed for a full audit.
+The published safety runner uses offline fixtures. The reported safety results came from a separate live run. [Final evaluation records](docs/verification/FINAL_EVALUATION.md) · [Formal tasks and scoring rules](eval/formal/) · [Safety prompts](eval/safety/tasks.jsonl).
 
 ## Run locally
 
@@ -55,8 +51,15 @@ Copy `.env.example` to `.env` if you do not already have one. Set `MODEL_ENABLED
 
 The deployed Streamlit app uses DeepSeek Flash. Cloud credentials belong in Streamlit Secrets. Local and cloud credentials stay out of Git. Profiles and chats are scoped to each connection.
 
-## Project documentation
+## Run the agent, baseline, and benchmark
 
-- [Deployment and cloud verification](docs/DEPLOYMENT.md)
-- [Program design](docs/PROGRAM_DESIGN.md), [implementation milestones](docs/MILESTONES.md), and [original proposal](Project_Proposal.md)
-- [Benchmark execution and reproducibility](docs/verification/M64.md)
+In the sidebar, enable **AI-assisted ranking (paid)** and open **Advanced settings → Execution method**. Choose **Plan-and-replan agent** or **ReAct agent** for adaptive execution, or **Fixed baseline** for the predetermined tool sequence. Generate a shortlist from the same saved profile to compare them.
+
+From the repository root, run the formal benchmark with offline fixtures and summarize the results. Use a new run directory for a fresh run.
+
+```powershell
+uv run --locked python -m scripts.run_benchmark --suite eval/formal/tasks.jsonl --oracle eval/formal/oracles.jsonl --config config/eval_formal.json --split formal --strategies fixed react plan_replan --run-dir work/benchmark-offline --resume
+uv run --locked python -m scripts.summarize_results --runs work/benchmark-offline
+```
+
+The benchmark uses a pinned catalog snapshot. See the [benchmark guide](docs/verification/M64.md) for the live-model setup and request caps, or the [deployment guide](docs/DEPLOYMENT.md) for Streamlit hosting.

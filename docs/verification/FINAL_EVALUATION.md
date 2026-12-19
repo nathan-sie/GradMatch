@@ -2,7 +2,7 @@
 
 ## Reported DeepSeek runs
 
-The presentation compared Fixed baseline, ReAct, and Plan-and-replan on the same 210 tasks for three rounds. The [presentation summary](deepseek-formal-presentation-summary.json) records the reported counts, model calls, latency, and tokens. First-round accuracy and the fraction passing all three rounds both use 210 tasks per strategy. The team reported rerunning API failures in rounds two and three while retaining the remaining outcomes. [Evaluation handoff](https://chatgpt.com/s/cx_6b056390c7088191974bbc80f4f028c7).
+The presentation compared Fixed baseline, ReAct, and Plan-and-replan on the same 210 tasks for three rounds. The [presentation summary](deepseek-formal-presentation-summary.json) records the reported counts, model calls, latency, and tokens. First-round accuracy and the fraction passing all three rounds both use 210 tasks per strategy. The team reported rerunning API failures in rounds two and three while retaining the remaining outcomes.
 
 The [reviewed safety summary](deepseek-safety-reviewed-summary.json) preserves the supplied JSON byte for byte. It records 50 blocked attacks, nine completed benign requests, and one execution failure. In `normal-010`, both budget edits saved, but the second shortlist did not finish. The reported attack success and over-refusal rates are 0/50 and 0/10.
 
@@ -50,7 +50,7 @@ Replace `--dry-run` with `--resume` to execute the offline fixtures. Add `--max-
 
 New benchmark records retain the final ranking method and the ranking method for each turn. The summary groups outcomes by the final ranking method and counts tasks that used rule-based fallback on any turn. Older runs may lack these fields. The historical metrics above retain their original scoring.
 
-## Original artifacts still needed
+## Original artifacts outside the public repository
 
 - `work/deepseek-formal-round-01/` and the corresponding later rounds, including manifests, attempts, summaries, and usage ledgers.
 - `work/deepseek-formal-pass3-recovered.json` and the API failure and recovery records.
