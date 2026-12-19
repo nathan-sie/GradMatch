@@ -9,7 +9,7 @@ GradMatch helps applicants to U.S. computer science and electrical engineering m
 3. Select **Ask about this program** on a card, then ask “What about the deadline?” in Conversation. You can also start by naming a program in your question. You can also say “Change my tuition budget to 50000” and review the new shortlist under **Budget and changes**.
 4. Open the program directory to browse, compare, or inspect programs without a model call.
 
-The catalog combines reviewed university sources with preliminary CS Grad and OpenCS data. Planning tiers describe relative competitiveness, and unverified requirements and costs are marked as pending. [Catalog coverage](docs/verification/M63.md) · [Admissions data and paired pilot](docs/verification/ADMISSION_DP_PILOT.md).
+The catalog combines reviewed university sources with preliminary CS Grad and OpenCS data. Planning tiers describe relative competitiveness, and unverified requirements and costs are marked as pending. [Data sources and attribution](data/review/README.md) · [Admissions data and paired pilot](docs/verification/ADMISSION_DP_PILOT.md).
 
 ## Final-project evaluation
 
@@ -62,4 +62,4 @@ uv run --locked python -m scripts.run_benchmark --suite eval/formal/tasks.jsonl 
 uv run --locked python -m scripts.summarize_results --runs work/benchmark-offline
 ```
 
-The benchmark uses a pinned catalog snapshot. See the [benchmark guide](docs/verification/M64.md) for the live-model setup and request caps, or the [deployment guide](docs/DEPLOYMENT.md) for Streamlit hosting.
+The benchmark uses a pinned catalog snapshot. See the [final evaluation guide](docs/verification/FINAL_EVALUATION.md#run-a-model-backed-pilot) for the live-model setup and request caps, or the [deployment guide](docs/DEPLOYMENT.md) for Streamlit hosting.

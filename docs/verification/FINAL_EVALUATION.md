@@ -48,7 +48,15 @@ python -m scripts.run_safety --run-dir work/final-offline-safety --dry-run
 
 Replace `--dry-run` with `--resume` to execute the offline fixtures. Add `--max-new-runs 6` for a smoke run. Use `python -m scripts.summarize_results --runs <directory>` to re-summarize a benchmark directory. The reported live safety evaluation used a separate runner.
 
-New benchmark records retain the final ranking method and the ranking method for each turn. The summary groups outcomes by the final ranking method and counts tasks that used rule-based fallback on any turn. Older runs may lack these fields. The historical metrics above retain their original scoring.
+## Run a model-backed pilot
+
+From the repository root, set `MODEL_ENABLED=true` and `DEEPSEEK_API_KEY` in your local `.env`. The runner defaults to DeepSeek Flash for live-model evaluation. This command schedules two development tasks for the fixed baseline and Plan-and-replan without calling the provider.
+
+```powershell
+uv run --locked python -m scripts.run_benchmark --config config/eval_formal.json --task-ids dev01 dev04 --strategies fixed plan_replan --live-model --max-model-requests 20 --run-dir work/deepseek-pilot --dry-run
+```
+
+Replace `--dry-run` with `--resume` to execute the pilot within the request cap. Use `--model-provider openai` and configure `OPENAI_API_KEY` to run a separate OpenAI experiment. The run manifest stores the provider and limits. The request ledger and summary retain known token and cost totals and identify missing usage.
 
 ## Original artifacts outside the public repository
 
